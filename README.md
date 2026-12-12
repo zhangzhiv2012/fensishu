@@ -46,7 +46,29 @@ CSV 列与旧版一致：`日期 + 每位成员(粉丝/涨粉/舰长/舰长变�
 4. 确认 `data/fans_history.csv` 多出当天的行、`data/latest.json` 更新，即完成。
 
 > 定时任务只在**默认分支**上生效；改完 workflow 记得合并到默认分支。
-> 仓库连续 60 天没有任何提交，GitHub 会自动停掉 schedule；本工作流每天提交数据，不会触发。
+> 仓库连续 60 天没有任何提交，GitHub 会自动停掉 schedule；本工作流每天都会提交
+> `data/heartbeat.json`（含运行时间与耗时），不会触发这个限制。
+
+## 触发方式
+
+| 触发 | 说明 |
+|---|---|
+| `schedule` | 每天 15:53 UTC（23:53 北京时间） |
+| `push`（`scripts/**`、`.github/workflows/**`）| 改了脚本或工作流就自动跑一次做验证；数据提交不匹配此路径，不会循环 |
+| `workflow_dispatch` | 手动补跑，可指定日期或 dry-run |
+
+每次运行会写 `data/heartbeat.json`：`last_run_utc` + `elapsed_seconds` + `trigger` + `run_id`。
+数据没变化时也会因为 heartbeat 的时间戳而提交，顺便当仓库的「保活心跳」。
+
+## Actions 额度（实测）
+
+- 单次运行实测：**job 总耗时约 20 秒**（`scripts/fetch_fans.py` 本体 9 秒，其余是检出代码、装 Python、提交数据）。
+  GitHub 计费规则是「每 job 按分钟向上取整，最少 1 分钟」，因此 **每次运行 = 1 分钟额度**。
+- 每天 1 次：`1 × 30~31 = 每月约 30 分钟`。私有仓库免费额度是 **2000 分钟/月**，占用约 **1.5%**。
+- 改成**公开仓库**则 Actions 完全不计额度。数据本身只是公开的粉丝数，公开也没问题。
+- 精确用量在 GitHub 头像 → **Settings → Billing and plans → Actions** 看；单次运行时长的准确值在
+  该次运行页面右上角 `Total duration`，`data/heartbeat.json` 里的 `elapsed_seconds` 也留了一份自查记录。
+- 为了省额度：不要在脚本里加 `sleep`、不要给每个成员单独起 job、别加矩阵构建。当前实现已经是最省的一档。
 
 ## 时间与日期
 
