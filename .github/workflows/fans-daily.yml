@@ -1,0 +1,97 @@
+name: 每日粉丝数据采集
+
+# 23:53 北京时间 = 15:53 UTC
+# 注意：GitHub 定时任务高峰期可能延迟 5~30 分钟，脚本已把「零点后 3 小时内」
+#       的运行归到前一天，日期不会错位。若经常跨零点，可把 cron 改成 45 15。
+on:
+  schedule:
+    - cron: "53 15 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "手动指定数据日期 YYYY-MM-DD（留空自动）"
+        required: false
+        default: ""
+      dry_run:
+        description: "只打印不写文件"
+        type: boolean
+        default: false
+
+# 需要把 data/ 提交回仓库
+permissions:
+  contents: write
+
+# 同一时间只跑一个采集，避免两个运行互相覆盖数据
+concurrency:
+  group: fans-daily
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: Asia/Shanghai
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: 拉取仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 采集粉丝数
+        env:
+          IN_DATE: ${{ github.event.inputs.date }}
+          IN_DRY: ${{ github.event.inputs.dry_run }}
+        run: |
+          args=""
+          if [ -n "$IN_DATE" ]; then args="$args --date $IN_DATE"; fi
+          if [ "$IN_DRY" = "true" ]; then args="$args --dry-run"; fi
+          echo "运行参数：$args"
+          python scripts/fetch_fans.py $args
+
+      - name: 提交数据
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        run: |
+          git config user.name  "fans-collector"
+          git config user.email "fans-collector@users.noreply.github.com"
+          git add data/
+          if git diff --cached --quiet; then
+            echo "数据无变化，跳过提交"
+            exit 0
+          fi
+          DATA_DATE=$(python -c "import json;print(json.load(open('data/latest.json'))['data_date'])")
+          git commit -m "data: ${DATA_DATE} 粉丝数据快照"
+          for attempt in 1 2 3; do
+            if git push; then
+              echo "已提交 ${DATA_DATE} 数据"
+              exit 0
+            fi
+            echo "第 ${attempt} 次推送失败，先同步远端再重试…"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+          done
+          echo "推送失败，请检查仓库权限（需要 contents: write）"
+          exit 1
+
+      - name: 汇总到运行页面
+        if: always()
+        run: |
+          {
+            echo "### 粉丝数据采集"
+            if [ -f data/latest.json ]; then
+              python - <<'PY'
+import json
+p = json.load(open('data/latest.json'))
+print(f"- 数据日期：{p['data_date']}")
+print(f"- 更新时间：{p['updated_at']}")
+for m in p['members']:
+    d = m['delta']
+    print(f"- {m['name']}：{m['follower']:,}" + (f"（{d:+,}）" if d is not None else ""))
+PY
+            else
+              echo "- 未生成 data/latest.json（本次可能失败）"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
