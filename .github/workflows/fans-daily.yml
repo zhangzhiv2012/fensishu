@@ -1,11 +1,13 @@
 name: 每日粉丝数据采集
 
-# 23:53 北京时间 = 15:53 UTC
+# 23:50 北京时间 = 15:50 UTC
 # 注意：GitHub 定时任务高峰期可能延迟 5~30 分钟，脚本已把「零点后 3 小时内」
 #       的运行归到前一天，日期不会错位。若经常跨零点，可把 cron 改成 45 15。
+# 有成员没取到时会每 30 秒重试一次，默认不限轮数（脚本 --max-wait-minutes 0），
+# 下面 job 的 timeout-minutes 是最后一道墙。
 on:
   schedule:
-    - cron: "53 15 * * *"
+    - cron: "50 15 * * *"
   # 改了采集脚本 / 本工作流就立刻跑一次验证（数据提交不会触发，无循环风险）
   push:
     paths:
@@ -34,7 +36,8 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 公开仓库的 Actions 不计费，允许长时间重试；这里只防死循环卡住队列
+    timeout-minutes: 350
     env:
       TZ: Asia/Shanghai
       PYTHONIOENCODING: utf-8
@@ -47,7 +50,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      # 记录 job 已经花掉的秒数，写进 heartbeat.json，方便核对 Actions 额度
+      # 记录 job 已经花掉的秒数，写进 heartbeat.json，方便核对运行时长
       - name: 记录开始时间
         run: echo "START=$(date +%s)" >> "$GITHUB_ENV"
 
@@ -56,7 +59,8 @@ jobs:
           IN_DATE: ${{ github.event.inputs.date }}
           IN_DRY: ${{ github.event.inputs.dry_run }}
         run: |
-          args="--summary $RUNNER_TEMP/summary.md"
+          # 每 30 秒重试、不限轮数，直到 5 位全部取到（--max-wait-minutes 0）
+          args="--summary $RUNNER_TEMP/summary.md --retry-wait 30 --max-wait-minutes 0"
           if [ -n "$IN_DATE" ]; then args="$args --date $IN_DATE"; fi
           if [ "$IN_DRY" = "true" ]; then args="$args --dry-run"; fi
           echo "运行参数：$args"

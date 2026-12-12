@@ -9,14 +9,18 @@
   * 纯标准库（urllib），GitHub Actions 的 ubuntu-latest 上不需要 pip install。
   * 主数据源 api.bilibili.com/x/relation/stat（无需登录），
     失败时退回全站用户搜索接口（搜索结果里的 fans 字段同样是实时粉丝数）。
-  * 任何一位 UP 主取不到 → 整次失败、不写文件，避免残缺数据污染历史。
+  * 任何一位 UP 主取不到 → **每 30 秒整轮重试，默认不限次数直到成功**
+    （`--retry-wait` / `--max-wait-minutes` 可调）；重试只补失败的那几位，
+    并且每次换一套新 cookie 重新预热，412 风控更容易过。
+  * 最终仍有成员失败才整次失败、不写文件，避免残缺数据污染历史。
   * 数据日期按北京时间（UTC+8）计算：定时任务若被 GitHub 延迟到零点之后，
     00:00–03:00 的运行仍记作「前一天」，避免日期错位。
 
 用法：
-  python scripts/fetch_fans.py                 # 采集并写入
+  python scripts/fetch_fans.py                 # 采集并写入（失败自动重试）
   python scripts/fetch_fans.py --dry-run       # 只打印，不写文件
   python scripts/fetch_fans.py --date 2026-12-12
+  python scripts/fetch_fans.py --max-wait-minutes 30   # 最多等 30 分钟就放弃
 """
 
 import argparse
@@ -139,10 +143,15 @@ def follower_via_search(opener, name: str, mid: int, retries: int = 2):
     return None
 
 
-def collect(opener, retries: int):
-    """返回 ({成员: 粉丝数}, {成员: 失败原因})。"""
+def collect(opener, retries: int, names=None):
+    """返回 ({成员: 粉丝数}, {成员: 失败原因})。
+
+    ``names`` 非空时只采指定成员（重试轮次只补失败的那几个，不重复骚扰已成功的）。
+    """
+    wanted = set(names) if names else None
+    targets = [(name, mid) for name, mid in MEMBERS if wanted is None or name in wanted]
     values, errors = {}, {}
-    for index, (name, mid) in enumerate(MEMBERS):
+    for index, (name, mid) in enumerate(targets):
         if index:
             time.sleep(1.5)  # 温和间隔，避免短时间内连续请求
         print(f"[采集] {name}（mid={mid}）…", flush=True)
@@ -311,6 +320,10 @@ def main() -> int:
     parser.add_argument("--csv", default=CSV_PATH, help="历史 CSV 路径")
     parser.add_argument("--dry-run", action="store_true", help="只打印结果，不写任何文件")
     parser.add_argument("--retries", type=int, default=3, help="单个接口重试次数（默认 3）")
+    parser.add_argument("--retry-wait", type=int, default=30,
+                        help="有成员没取到时，等多少秒再整轮重试（默认 30）")
+    parser.add_argument("--max-wait-minutes", type=int, default=0,
+                        help="最多重试多少分钟；0 = 不限，直到成功（默认 0，只受 job 超时限制）")
     parser.add_argument("--summary", default=None, help="额外把结果写成 Markdown（GitHub Actions 摘要用）")
     args = parser.parse_args()
 
@@ -325,15 +338,41 @@ def main() -> int:
     else:
         print("[基线] 没有更早的记录，涨粉将留空", flush=True)
 
+    started = time.monotonic()
     opener, jar = make_session()
     warm_up(opener, jar)
     values, errors = collect(opener, args.retries)
+
+    # ── 有成员失败就整轮重试，默认不限轮数，直到全部取到 ──
+    rounds = 0
+    while errors:
+        if args.max_wait_minutes:
+            left = args.max_wait_minutes * 60 - (time.monotonic() - started)
+            if left <= 0:
+                print(f"[重试] 已等满 {args.max_wait_minutes} 分钟，放弃本次采集", flush=True)
+                break
+        rounds += 1
+        left_text = ("不限" if not args.max_wait_minutes
+                     else f"剩余 {int(left // 60)} 分 {int(left % 60)} 秒")
+        print(f"\n[重试] 第 {rounds} 轮：{'、'.join(errors)} 未取到，"
+              f"{args.retry_wait} 秒后重试（{left_text}）…", flush=True)
+        time.sleep(args.retry_wait)
+        # 换一套新 cookie 再试：412 多半是风控/身份问题，换 buvid 更容易过
+        opener, jar = make_session()
+        warm_up(opener, jar, tries=2)
+        retried, errors = collect(opener, args.retries, names=list(errors))
+        values.update(retried)
+
+    elapsed = int(time.monotonic() - started)
+    if rounds and not errors:
+        print(f"[重试] 共 {rounds} 轮后全部取到，累计用时 {elapsed} 秒", flush=True)
 
     if errors:
         print("\n[失败] 以下 UP 主没有取到数据，本次不写入任何文件：", flush=True)
         for name, reason in errors.items():
             print(f"  - {name}：{reason}", flush=True)
-        print("[建议] 多为 B 站风控（HTTP 412）或网络问题；稍后手动重跑 workflow 即可。", flush=True)
+        print(f"[建议] 已连续重试 {rounds} 轮、用时 {elapsed} 秒仍失败（多为 B 站风控 HTTP 412）。"
+              "稍后手动重跑 workflow 即可。", flush=True)
         return 1
 
     for warning in sanity_warnings(values, prev):
