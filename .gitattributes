@@ -1,0 +1,7 @@
+# 代码在 Linux runner 上用 LF，脚本才能被 bash / python 正确执行
+*.py   text eol=lf
+*.yml  text eol=lf
+*.md   text eol=lf
+# 数据文件保持 CRLF（Windows Excel 打开更友好，也避免每次提交整文件 diff）
+*.csv  text eol=crlf
+*.json text eol=lf
