@@ -60,15 +60,35 @@ CSV 列与旧版一致：`日期 + 每位成员(粉丝/涨粉/舰长/舰长变�
 每次运行会写 `data/heartbeat.json`：`last_run_utc` + `elapsed_seconds` + `trigger` + `run_id`。
 数据没变化时也会因为 heartbeat 的时间戳而提交，顺便当仓库的「保活心跳」。
 
-## Actions 额度（实测）
+## Actions 额度（美元口径，实测）
 
-- 单次运行实测：**job 总耗时约 20 秒**（`scripts/fetch_fans.py` 本体 9 秒，其余是检出代码、装 Python、提交数据）。
-  GitHub 计费规则是「每 job 按分钟向上取整，最少 1 分钟」，因此 **每次运行 = 1 分钟额度**。
-- 每天 1 次：`1 × 30~31 = 每月约 30 分钟`。私有仓库免费额度是 **2000 分钟/月**，占用约 **1.5%**。
-- 改成**公开仓库**则 Actions 完全不计额度。数据本身只是公开的粉丝数，公开也没问题。
-- 精确用量在 GitHub 头像 → **Settings → Billing and plans → Actions** 看；单次运行时长的准确值在
-  该次运行页面右上角 `Total duration`，`data/heartbeat.json` 里的 `elapsed_seconds` 也留了一份自查记录。
-- 为了省额度：不要在脚本里加 `sleep`、不要给每个成员单独起 job、别加矩阵构建。当前实现已经是最省的一档。
+GitHub 现在不再按「免费分钟数」算，而是每个账户每月给一笔**美元算力额度**：
+GitHub Free = **$12/月**（Pro / Team $18，Enterprise Cloud $300）。不同 runner 按不同费率从这笔钱里扣。
+
+| runner | 费率 |
+|---|---|
+| `ubuntu-slim`（Linux 1 核） | $0.002/分钟 |
+| `ubuntu-latest`（Linux 2 核，本项目用这个） | **$0.006/分钟** |
+| `windows-latest` | $0.010/分钟 |
+| `macos-latest` | $0.062/分钟 |
+
+仍在生效的规则：**每个 job 的分钟数向上取整，最少 1 分钟**。所以哪怕只跑 20 秒，也扣 1 分钟。
+
+本项目的实测账：
+
+- `scripts/fetch_fans.py` 本体 **9 秒**（`data/heartbeat.json` 的 `elapsed_seconds`），
+  加上检出代码、装 Python、提交数据，job 总耗时约 **20 秒** → 取整计 **1 分钟**。
+- 单次成本 = `1 分钟 × $0.006` = **$0.006**。
+- 每天 1 次 → 每月 **30~31 次 ≈ $0.18**，占 $12 额度的 **约 1.5%**。
+  换算回免费分钟数：$12 够跑约 2,000 次（每天一次能用 5 年多）。
+- 改成**公开仓库**则标准 runner 完全不计费（$0）。数据只是公开的粉丝数，公开也安全。
+- 没有 artifact / cache 产生，不占那 500 MB 制品额度。
+
+省钱的注意点（当前实现已经做到）：不要加 `sleep` 拖时间、不要给每个成员单独起 job（每 job 各自算整数分钟）、
+不要用矩阵构建、能 `ubuntu-slim` 就别用 Windows/macOS。
+
+查账位置：GitHub 头像 → **Settings → Billing and plans → Actions**；
+单次运行的准确计费在该次运行页面底部的 `Billable time` / `Total duration`。
 
 ## 时间与日期
 
