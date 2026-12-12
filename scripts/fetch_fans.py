@@ -283,6 +283,23 @@ def write_latest(date_str: str, row: dict, prev: dict) -> None:
         handle.write("\n")
 
 
+def write_summary(path: str, date_str: str, row: dict) -> None:
+    """写 GitHub Actions 运行页面的摘要（Markdown）。"""
+    if not path:
+        return
+    lines = [f"### 粉丝数据采集 {date_str}", ""]
+    for name, _ in MEMBERS:
+        fans = row.get(f"{name}粉丝")
+        delta = row.get(f"{name}涨粉")
+        if fans in ("", None):
+            lines.append(f"- {name}：缺失")
+            continue
+        tail = f"（{int(delta):+,}）" if delta not in ("", None) else ""
+        lines.append(f"- {name}：{int(fans):,}{tail}")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -294,6 +311,7 @@ def main() -> int:
     parser.add_argument("--csv", default=CSV_PATH, help="历史 CSV 路径")
     parser.add_argument("--dry-run", action="store_true", help="只打印结果，不写任何文件")
     parser.add_argument("--retries", type=int, default=3, help="单个接口重试次数（默认 3）")
+    parser.add_argument("--summary", default=None, help="额外把结果写成 Markdown（GitHub Actions 摘要用）")
     args = parser.parse_args()
 
     date = resolve_date(args.date)
@@ -333,6 +351,7 @@ def main() -> int:
     rows.append(row)
     save_rows(args.csv, rows, fieldnames)
     write_latest(date_str, row, prev)
+    write_summary(args.summary, date_str, row)
     print(f"\n[完成] {'覆盖' if replaced else '新增'} {date_str} 记录 → {args.csv}", flush=True)
     return 0
 

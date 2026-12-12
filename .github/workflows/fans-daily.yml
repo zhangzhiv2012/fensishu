@@ -47,7 +47,7 @@ jobs:
           IN_DATE: ${{ github.event.inputs.date }}
           IN_DRY: ${{ github.event.inputs.dry_run }}
         run: |
-          args=""
+          args="--summary $RUNNER_TEMP/summary.md"
           if [ -n "$IN_DATE" ]; then args="$args --date $IN_DATE"; fi
           if [ "$IN_DRY" = "true" ]; then args="$args --dry-run"; fi
           echo "运行参数：$args"
@@ -79,19 +79,9 @@ jobs:
       - name: 汇总到运行页面
         if: always()
         run: |
-          {
-            echo "### 粉丝数据采集"
-            if [ -f data/latest.json ]; then
-              python - <<'PY'
-import json
-p = json.load(open('data/latest.json'))
-print(f"- 数据日期：{p['data_date']}")
-print(f"- 更新时间：{p['updated_at']}")
-for m in p['members']:
-    d = m['delta']
-    print(f"- {m['name']}：{m['follower']:,}" + (f"（{d:+,}）" if d is not None else ""))
-PY
-            else
-              echo "- 未生成 data/latest.json（本次可能失败）"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/summary.md" ]; then
+            cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### 粉丝数据采集失败" >> "$GITHUB_STEP_SUMMARY"
+            echo "本次未产出数据，详见上方日志。" >> "$GITHUB_STEP_SUMMARY"
+          fi
