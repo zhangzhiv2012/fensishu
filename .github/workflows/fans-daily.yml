@@ -6,6 +6,11 @@ name: 每日粉丝数据采集
 on:
   schedule:
     - cron: "53 15 * * *"
+  # 改了采集脚本 / 本工作流就立刻跑一次验证（数据提交不会触发，无循环风险）
+  push:
+    paths:
+      - "scripts/**"
+      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       date:
@@ -42,6 +47,10 @@ jobs:
         with:
           python-version: "3.12"
 
+      # 记录 job 已经花掉的秒数，写进 heartbeat.json，方便核对 Actions 额度
+      - name: 记录开始时间
+        run: echo "START=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: 采集粉丝数
         env:
           IN_DATE: ${{ github.event.inputs.date }}
@@ -52,6 +61,17 @@ jobs:
           if [ "$IN_DRY" = "true" ]; then args="$args --dry-run"; fi
           echo "运行参数：$args"
           python scripts/fetch_fans.py $args
+
+      - name: 记录本次运行信息
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        run: |
+          export ELAPSED=$(( $(date +%s) - START ))
+          export RUN_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          python -c 'import json,os;open("data/heartbeat.json","w",encoding="utf-8").write(json.dumps({"last_run_utc":os.environ["RUN_AT"],"elapsed_seconds":int(os.environ["ELAPSED"]),"trigger":os.environ["TRIGGER"],"run_id":os.environ["RUN_ID"]},ensure_ascii=False,indent=2)+chr(10))'
+          echo "本次 job 已用时 ${ELAPSED}s（GitHub 按分钟向上取整计费）"
+        env:
+          TRIGGER: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
 
       - name: 提交数据
         if: ${{ github.event.inputs.dry_run != 'true' }}
