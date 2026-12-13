@@ -1,0 +1,90 @@
+# Cloudflare Worker：准点触发采集（可选，但强烈建议）
+
+GitHub 的 `schedule` 是**尽力而为**：高峰期会延迟，负载足够高时会**整个丢弃**——
+丢弃不报错、不留运行记录（2026-12-12 就发生过一次，`event=schedule` 累计 0 次）。
+这份 Worker 用 Cloudflare 的 Cron 在 23:50 准点调一次 `workflow_dispatch` API，
+把「等 GitHub 想起来」换成「我主动敲它」。
+
+GitHub 自带的定时点**继续保留**，两边互为备份。
+
+## 一、生成 GitHub Token（细粒度）
+
+1. GitHub → 右上头像 → **Settings** → 左侧最下 **Developer settings**
+2. **Personal access tokens** → **Fine-grained tokens** → **Generate new token**
+3. 填写：
+   - Token name：`fensishu-trigger`
+   - Expiration：建议 1 年（到期前记得换，token 过期是最常见的"突然不触发"原因）
+   - Resource owner：`zhangzhiv2012`
+   - Repository access：**Only select repositories** → 只选 `fensishu`
+   - Permissions → **Repository permissions** → 找到 **Actions** → 设为 **Read and write**
+     （只加这一项就够，其它全部保持 No access）
+4. 生成后**立刻复制**（页面只显示一次）
+
+## 二、建 Worker（网页版，不用装 wrangler）
+
+1. 打开 <https://dash.cloudflare.com/> → 左侧 **Workers & Pages** → **Create** → **Workers** → **Start with Hello World**
+2. 名称填 `fensishu-trigger` → **Deploy**
+3. 点 **Edit code**，把 `trigger-worker.js` 的内容整份粘进去，覆盖原来的示例
+4. 右上 **Deploy**
+
+## 三、存两个变量
+
+Worker 页面 → **Settings** → **Variables and Secrets** → **Add**：
+
+| 名称 | 类型 | 值 |
+|---|---|---|
+| `GITHUB_TOKEN` | **Secret** | 第 1 步复制的 token |
+| `CRON_SECRET` | **Secret**（可选） | 自己随便定一个字符串，用于手动触发时校验 |
+
+加完点 **Deploy** 生效。
+
+## 四、加定时
+
+Worker 页面 → **Settings** → **Triggers** → **Cron Triggers** → **Add Cron Trigger**：
+
+```
+50 15 * * *
+```
+
+（UTC 15:50 = 北京时间 23:50。Cloudflare 的 cron **只认 UTC**，没有时区参数。）
+
+想再加一层保险，可以再添一个 `10 16 * * *`（北京 00:10）。
+免费账号最多 5 个 Cron Trigger，够用。
+
+## 五、立刻测一次
+
+浏览器打开：
+
+```
+https://fensishu-trigger.<你的子域>.workers.dev/?key=<你设的 CRON_SECRET>
+```
+
+返回 `{"ok": true, "status": 204, ...}` 就说明通了；同时 GitHub 的 Actions 页面
+应该立刻出现一条 `event=workflow_dispatch` 的运行。
+
+> 注意：手动测的那次会真的采集一次数据。白天点的话会写入一条「盘中值」，
+> 当晚 23:50 的正常点会把它覆盖成收盘值；不想留这条，就等晚上再测。
+
+## 六、命令行方式（可选）
+
+装了 Node 的话也可以全用 wrangler：
+
+```bash
+cd fans-daily/cloudflare
+npx wrangler@latest login
+npx wrangler@latest secret put GITHUB_TOKEN     # 粘贴 token
+npx wrangler@latest secret put CRON_SECRET      # 可选
+npx wrangler@latest deploy
+```
+
+`wrangler.toml` 里已经写好了 cron。
+
+## 排查
+
+| 现象 | 原因 |
+|---|---|
+| 返回 401 | token 没填对，或细粒度 token 没勾 **Actions: Read and write** |
+| 返回 404 | 仓库名/工作流文件名写错，或 token 没有该仓库权限 |
+| 返回 422 | `ref` 分支不存在（应为 `main`） |
+| 204 但 Actions 没记录 | 极罕见；去 Actions 页面刷新一次，或检查 workflow 是否被禁用 |
+| 某天完全没跑 | 先看 Worker 的 **Logs**（`Workers Logs`）里当天有没有 `[ok]` |

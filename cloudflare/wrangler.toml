@@ -1,0 +1,9 @@
+name = "fensishu-trigger"
+main = "trigger-worker.js"
+compatibility_date = "2026-12-01"
+
+# 免费计划每账号最多 5 个 Cron Trigger；cron 只认 UTC，没有时区参数
+# 50 15 * * * = 北京时间 23:50（主）
+# 10 16 * * * = 北京时间 00:10（备份，触发后若已有收盘数据脚本会几秒内退出）
+[triggers]
+crons = ["50 15 * * *", "10 16 * * *"]

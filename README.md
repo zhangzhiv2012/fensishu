@@ -112,6 +112,9 @@ GitHub Free = **$12/月**（Pro / Team $18，Enterprise Cloud $300）。不同 r
   `[当日 23:00, 次日 05:00)`），不依赖运行历史，所以不影响历史数据、也不改 CSV 已有字段。
 - **push 触发的运行一律 dry-run**：只验证脚本能取到数，绝不把「推代码那一刻」的数值写进历史。
 - 手动补跑：`Run workflow` 时填 `date`（如 `2026-12-12`）；若提示"已有收盘数据"，勾选 `force` 强制重采。
+- **更可靠的触发方式**：`cloudflare/` 下有一个 Worker，用 Cloudflare 的 Cron 在 23:50 准点调
+  `workflow_dispatch`（"请求"而不是"等调度"）。配好之后 GitHub 自带的定时点继续保留，两边互为备份。
+  步骤见 [`cloudflare/README.md`](cloudflare/README.md)。
 
 ## 重试策略
 
