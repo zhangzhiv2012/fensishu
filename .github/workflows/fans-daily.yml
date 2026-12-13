@@ -96,7 +96,7 @@ jobs:
           python scripts/fetch_fans.py $args
 
       - name: 记录本次运行信息
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ github.event_name != 'push' && github.event.inputs.dry_run != 'true' }}
         run: |
           export ELAPSED=$(( $(date +%s) - START ))
           export RUN_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -107,7 +107,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
 
       - name: 提交数据
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ github.event_name != 'push' && github.event.inputs.dry_run != 'true' }}
         run: |
           git config user.name  "fans-collector"
           git config user.email "fans-collector@users.noreply.github.com"
