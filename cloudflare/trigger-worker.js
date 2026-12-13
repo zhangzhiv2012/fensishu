@@ -48,12 +48,33 @@ export default {
   },
 
   // 手动触发 + 自检：GET /?key=<CRON_SECRET>
+  //   加 &dry=1 只验证「Cloudflare 能连上 GitHub、token 有权限」，不真的触发采集
   async fetch(request, env) {
     const url = new URL(request.url);
     if (!env.CRON_SECRET || url.searchParams.get("key") !== env.CRON_SECRET) {
       return new Response("not found\n", { status: 404 });
     }
-    const result = await dispatch(env, "manual");
+
+    let result;
+    if (url.searchParams.get("dry") === "1") {
+      // 只读一次 workflows 列表：能读通说明 token 有效、Actions 权限在、出网正常
+      const res = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows`,
+        {
+          headers: {
+            Authorization: `Bearer ${env.GITHUB_TOKEN}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "fensishu-trigger-worker (probe)",
+          },
+        },
+      );
+      const detail = res.ok ? "" : (await res.text()).slice(0, 300);
+      result = { ok: res.ok, status: res.status, reason: "dry-probe", detail, dispatched: false };
+    } else {
+      result = { ...(await dispatch(env, "manual")), dispatched: true };
+    }
+
     return new Response(JSON.stringify(result, null, 2) + "\n", {
       status: result.ok ? 200 : 502,
       headers: { "content-type": "application/json; charset=utf-8" },

@@ -53,17 +53,26 @@ Worker 页面 → **Settings** → **Triggers** → **Cron Triggers** → **Add 
 
 ## 五、立刻测一次
 
-浏览器打开：
+**先做只读探针（不触发采集）**，确认「Cloudflare 能出网 + token 有权限」：
+
+```
+https://fensishu-trigger.<你的子域>.workers.dev/?key=<你设的 CRON_SECRET>&dry=1
+```
+
+返回 `{"ok": true, "status": 200, "reason": "dry-probe", "dispatched": false}` 就是通了。
+`status` 401 → token 失效；403 → Actions 权限没给 Read and write；404 → CRON_SECRET 填错。
+
+**再做真实触发**（去掉 `&dry=1`）：
 
 ```
 https://fensishu-trigger.<你的子域>.workers.dev/?key=<你设的 CRON_SECRET>
 ```
 
-返回 `{"ok": true, "status": 204, ...}` 就说明通了；同时 GitHub 的 Actions 页面
-应该立刻出现一条 `event=workflow_dispatch` 的运行。
+返回 `{"ok": true, "status": 204, "dispatched": true}`，同时 Actions 页面会立刻多出一条
+`event=workflow_dispatch` 的运行。
 
-> 注意：手动测的那次会真的采集一次数据。白天点的话会写入一条「盘中值」，
-> 当晚 23:50 的正常点会把它覆盖成收盘值；不想留这条，就等晚上再测。
+> 注意：这一步会真的采一次数据。白天点会写入一条「盘中值」，当晚 23:50 的正常点会把它
+> 覆盖成收盘值，`采集时间` 列也会如实记成白天那个时刻。不想留这条就等晚上 23:50 之后再测。
 
 ## 六、命令行方式（可选）
 
