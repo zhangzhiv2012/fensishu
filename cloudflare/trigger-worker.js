@@ -17,8 +17,9 @@ const REPO = "fensishu";
 const WORKFLOW = "fans-daily.yml";
 const REF = "main";
 
-async function dispatch(env, reason) {
+async function dispatch(env, reason, inputs) {
   const url = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`;
+  const payload = inputs ? { ref: REF, inputs } : { ref: REF };
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -28,7 +29,7 @@ async function dispatch(env, reason) {
       "Content-Type": "application/json",
       "User-Agent": `fensishu-trigger-worker (${reason})`,
     },
-    body: JSON.stringify({ ref: REF }),
+    body: JSON.stringify(payload),
   });
 
   // GitHub 成功时返回 204 No Content，没有响应体
@@ -71,6 +72,15 @@ export default {
       );
       const detail = res.ok ? "" : (await res.text()).slice(0, 300);
       result = { ok: res.ok, status: res.status, reason: "dry-probe", detail, dispatched: false };
+    } else if (url.searchParams.get("mode") === "dry") {
+      // 真调用 dispatch，但让那次运行只打印不写文件（workflow 的 dry_run 输入）
+      // 用来验证「Cloudflare → GitHub 能叫醒工作流」，又不会多出一条盘中值
+      // 注意：GitHub API 的 inputs 值必须是字符串，传布尔会被拒（422）
+      result = {
+        ...(await dispatch(env, "manual-dry", { dry_run: "true" })),
+        dispatched: true,
+        note: "已触发一次 dry_run 运行：会出现在 Actions 里，但不会写入任何数据",
+      };
     } else {
       result = { ...(await dispatch(env, "manual")), dispatched: true };
     }
