@@ -53,7 +53,7 @@ MEMBERS = [
 COLUMNS = ["日期"]
 for _name, _ in MEMBERS:
     COLUMNS += [f"{_name}粉丝", f"{_name}涨粉", f"{_name}舰长", f"{_name}舰长变动"]
-COLUMNS += ["标题", "封面"]
+COLUMNS += ["标题", "封面", "采集时间"]
 
 RELATION_URL = "https://api.bilibili.com/x/relation/stat"
 SEARCH_URL = "https://api.bilibili.com/x/web-interface/search/type"
@@ -256,6 +256,9 @@ def build_row(rows: list, fieldnames: list, date_str: str, values: dict, prev: d
     day = datetime.strptime(date_str, "%Y-%m-%d")
     row["标题"] = existing.get("标题") or f"{day.month}月{day.day}日枝江粉丝数据"
     row["封面"] = existing.get("封面", "")
+    # 真实采样时刻：涨跌是「两条记录的差」，采样时刻跑偏了差值就不准，
+    # 所以每次都如实记下来，事后能一眼看出哪天采早了/采晚了。
+    row["采集时间"] = datetime.now(CST).isoformat(timespec="seconds")
     return row
 
 

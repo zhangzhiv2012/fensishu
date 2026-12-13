@@ -7,13 +7,19 @@ name: 每日粉丝数据采集
 # 下面 job 的 timeout-minutes 是最后一道墙。
 on:
   schedule:
+    # 采样时刻必须稳定：涨跌 = 两条记录的差，采样点跑偏，差值就不准。
+    # 所以下面的点全部挤在 23:50–00:20（北京时间）这 30 分钟内，谁先跑成算谁的，
+    # 后面的点发现「当天已有收盘数据」会几秒内退出（脚本 --skip-settled）。
     # 主时间：北京时间 23:50（UTC 15:50）
     - cron: "50 15 * * *"
-    # 兜底：GitHub 偶尔会把 schedule 事件整个丢掉（不报错、不产生运行记录），
-    # 所以 00:20 / 01:20（北京时间）各补一次。脚本带 --skip-settled：
-    # 当天若已采到收盘值就直接跳过，不会用凌晨的数据覆盖收盘值。
-    - cron: "20 16 * * *"
-    - cron: "20 17 * * *"
+    # GitHub 的 schedule 事件偶尔会被整个丢掉（不报错、不产生运行记录），补 4 次
+    - cron: "55 15 * * *"   # 23:55
+    - cron: "0 16 * * *"    # 00:00
+    - cron: "5 16 * * *"    # 00:05
+    - cron: "20 16 * * *"   # 00:20
+    # 最后的救命点：02:00，只有当天完全没采到收盘值时才动手（不限重试轮数）。
+    # 走到这里说明采样时刻偏了，脚本会把真实采集时间写进 CSV 的「采集时间」列。
+    - cron: "0 18 * * *"
   # 改了采集脚本 / 本工作流就立刻跑一次验证（数据提交不会触发，无循环风险）
   push:
     paths:
@@ -69,13 +75,23 @@ jobs:
           IN_DATE: ${{ github.event.inputs.date }}
           IN_DRY: ${{ github.event.inputs.dry_run }}
           IN_FORCE: ${{ github.event.inputs.force }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: |
-          # 每 30 秒重试、不限轮数，直到 5 位全部取到（--max-wait-minutes 0）
-          # --skip-settled：兜底定时点命中时，若当天已有收盘数据就直接跳过
-          args="--summary $RUNNER_TEMP/summary.md --retry-wait 30 --max-wait-minutes 0 --skip-settled"
+          # 采样时刻要稳：正常点最多重试 15 分钟，超时就交给下一个点，
+          # 宁可晚 5 分钟，也不要拖到凌晨把「收盘值」采成半夜值。
+          base="--summary $RUNNER_TEMP/summary.md --retry-wait 30 --skip-settled"
+          if [ "$SCHEDULE" = "0 18 * * *" ]; then
+            # 02:00 救命点：走到这里说明当天还没采到收盘值，不限轮数直到成功
+            args="$base --max-wait-minutes 0"
+          else
+            args="$base --max-wait-minutes 15"
+          fi
           if [ -n "$IN_DATE" ]; then args="$args --date $IN_DATE"; fi
           if [ "$IN_DRY" = "true" ]; then args="$args --dry-run"; fi
           if [ "$IN_FORCE" = "true" ]; then args="$args --force"; fi
+          # push 触发只做验证采样（dry-run），绝不把「推代码那一刻」的数值写进历史，
+          # 否则白天推个提交就会污染当天的收盘值。
+          if [ "${{ github.event_name }}" = "push" ]; then args="$args --dry-run"; fi
           echo "运行参数：$args"
           python scripts/fetch_fans.py $args
 
