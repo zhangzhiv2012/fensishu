@@ -33,7 +33,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dtime, timedelta, timezone
 
 CST = timezone(timedelta(hours=8))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -309,6 +309,31 @@ def write_summary(path: str, date_str: str, row: dict) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
+def already_settled(target_date) -> str | None:
+    """该日期是否已有「收盘后」的采集记录；有则返回采集时间，否则 None。
+
+    GitHub 偶尔会把 schedule 事件整个丢掉（不是失败，是没有运行），所以除了
+    主定时点，还在 00:20 / 01:20（北京时间）各补一次。补的那两次靠这里判断：
+    当天若已在 [23:00, 次日 05:00) 之间采过，说明收盘值已拿到，直接退出，
+    不会用凌晨的数据把收盘值覆盖掉。
+    """
+    try:
+        with open(LATEST_JSON, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if payload.get("data_date") != target_date.isoformat():
+            return None
+        at = datetime.fromisoformat(str(payload.get("updated_at") or ""))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=CST)
+        at = at.astimezone(CST)
+        window_start = datetime.combine(target_date, dtime(23, 0), tzinfo=CST)
+        if window_start <= at < window_start + timedelta(hours=6):
+            return at.isoformat(timespec="minutes")
+        return None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -325,11 +350,24 @@ def main() -> int:
     parser.add_argument("--max-wait-minutes", type=int, default=0,
                         help="最多重试多少分钟；0 = 不限，直到成功（默认 0，只受 job 超时限制）")
     parser.add_argument("--summary", default=None, help="额外把结果写成 Markdown（GitHub Actions 摘要用）")
+    parser.add_argument("--skip-settled", action="store_true",
+                        help="若该日期已有收盘后的记录（23:00 之后采的）就直接跳过，不做无谓请求")
+    parser.add_argument("--force", action="store_true", help="配合 --skip-settled，忽略跳过判断强制采集")
     args = parser.parse_args()
 
     date = resolve_date(args.date)
     date_str = date.isoformat()
     print(f"[开始] 数据日期 {date_str}，目标 {len(MEMBERS)} 位 UP 主", flush=True)
+
+    if args.skip_settled and not args.force:
+        settled_at = already_settled(date)
+        if settled_at:
+            print(f"[跳过] {date_str} 已有收盘采集记录（{settled_at}），本次不重复采集", flush=True)
+            if args.summary:
+                with open(args.summary, "w", encoding="utf-8") as handle:
+                    handle.write(f"### 跳过采集\n\n{date_str} 已有收盘数据（{settled_at}），"
+                                 f"本次为兜底触发，未重复请求 B 站。\n")
+            return 0
 
     rows, fieldnames = load_rows(args.csv)
     prev = previous_fans(rows, date_str)

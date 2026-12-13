@@ -7,7 +7,13 @@ name: 每日粉丝数据采集
 # 下面 job 的 timeout-minutes 是最后一道墙。
 on:
   schedule:
+    # 主时间：北京时间 23:50（UTC 15:50）
     - cron: "50 15 * * *"
+    # 兜底：GitHub 偶尔会把 schedule 事件整个丢掉（不报错、不产生运行记录），
+    # 所以 00:20 / 01:20（北京时间）各补一次。脚本带 --skip-settled：
+    # 当天若已采到收盘值就直接跳过，不会用凌晨的数据覆盖收盘值。
+    - cron: "20 16 * * *"
+    - cron: "20 17 * * *"
   # 改了采集脚本 / 本工作流就立刻跑一次验证（数据提交不会触发，无循环风险）
   push:
     paths:
@@ -21,6 +27,10 @@ on:
         default: ""
       dry_run:
         description: "只打印不写文件"
+        type: boolean
+        default: false
+      force:
+        description: "强制重新采集（忽略「该日期已有收盘数据」的跳过判断）"
         type: boolean
         default: false
 
@@ -58,11 +68,14 @@ jobs:
         env:
           IN_DATE: ${{ github.event.inputs.date }}
           IN_DRY: ${{ github.event.inputs.dry_run }}
+          IN_FORCE: ${{ github.event.inputs.force }}
         run: |
           # 每 30 秒重试、不限轮数，直到 5 位全部取到（--max-wait-minutes 0）
-          args="--summary $RUNNER_TEMP/summary.md --retry-wait 30 --max-wait-minutes 0"
+          # --skip-settled：兜底定时点命中时，若当天已有收盘数据就直接跳过
+          args="--summary $RUNNER_TEMP/summary.md --retry-wait 30 --max-wait-minutes 0 --skip-settled"
           if [ -n "$IN_DATE" ]; then args="$args --date $IN_DATE"; fi
           if [ "$IN_DRY" = "true" ]; then args="$args --dry-run"; fi
+          if [ "$IN_FORCE" = "true" ]; then args="$args --force"; fi
           echo "运行参数：$args"
           python scripts/fetch_fans.py $args
 
