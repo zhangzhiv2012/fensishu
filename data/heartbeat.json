@@ -1,6 +1,6 @@
 {
-  "last_run_utc": "2026-12-14T07:24:45Z",
-  "elapsed_seconds": 16,
-  "trigger": "schedule",
-  "run_id": "49234915326"
+  "last_run_utc": "2026-12-14T15:50:47Z",
+  "elapsed_seconds": 10,
+  "trigger": "workflow_dispatch",
+  "run_id": "49326914730"
 }
