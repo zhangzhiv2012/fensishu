@@ -36,6 +36,11 @@ import urllib.request
 from datetime import datetime, time as dtime, timedelta, timezone
 
 CST = timezone(timedelta(hours=8))
+# 收盘采样窗口（北京时间）：当天 23:00 → 次日 05:00。
+# 只有窗口内采到的值才算「收盘值」；窗口外（白天）的迟到定时任务一律不写数据。
+# 实测 GitHub 自家 schedule 会迟到 6~7 小时（23:50 的点 06:46 才跑），
+# 放进来就会把早盘值写进当天历史，并反复覆盖。
+SETTLE_END_HOUR = 5
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
 CSV_PATH = os.path.join(DATA_DIR, "fans_history.csv")
@@ -167,12 +172,17 @@ def collect(opener, retries: int, names=None):
     return values, errors
 
 
-def resolve_date(override: str):
-    """数据日期：--date 优先；否则按北京时间，零点后迟到的运行归到前一天。"""
+def in_settle_window(now) -> bool:
+    """是否在收盘采样窗口内：当天 23:00 → 次日 05:00（北京时间）。"""
+    return now.hour >= 23 or now.hour < SETTLE_END_HOUR
+
+
+def resolve_date(override: str, now=None):
+    """数据日期：--date 优先；否则按北京时间，次日 05:00 前采到的归到前一天。"""
     if override:
         return datetime.strptime(override, "%Y-%m-%d").date()
-    now = datetime.now(CST)
-    if now.hour < 3:
+    now = now or datetime.now(CST)
+    if now.hour < SETTLE_END_HOUR:
         print(f"[日期] 运行时间 {now:%H:%M}（北京时间）在零点后，记作前一天的数据", flush=True)
         return (now - timedelta(days=1)).date()
     return now.date()
@@ -330,7 +340,8 @@ def already_settled(target_date) -> str | None:
             at = at.replace(tzinfo=CST)
         at = at.astimezone(CST)
         window_start = datetime.combine(target_date, dtime(23, 0), tzinfo=CST)
-        if window_start <= at < window_start + timedelta(hours=6):
+        window_end = datetime.combine(target_date + timedelta(days=1), dtime(SETTLE_END_HOUR, 0), tzinfo=CST)
+        if window_start <= at < window_end:
             return at.isoformat(timespec="minutes")
         return None
     except (OSError, ValueError, TypeError):
@@ -361,6 +372,21 @@ def main() -> int:
     date = resolve_date(args.date)
     date_str = date.isoformat()
     print(f"[开始] 数据日期 {date_str}，目标 {len(MEMBERS)} 位 UP 主", flush=True)
+
+    now = datetime.now(CST)
+    if not args.date and not args.force and not in_settle_window(now):
+        print(
+            f"[跳过] 当前 {now:%m-%d %H:%M}（北京时间）不在收盘采样窗口 "
+            f"23:00–次日 {SETTLE_END_HOUR:02d}:00 内，本次不采集、不写任何数据。"
+            "（GitHub schedule 迟到时不会再把盘中值记成收盘值；确需手动采集请显式加 --date YYYY-MM-DD）",
+            flush=True,
+        )
+        if args.summary:
+            with open(args.summary, "w", encoding="utf-8") as handle:
+                handle.write(f"### 跳过采集（窗口外）\n\n运行时间 {now:%m-%d %H:%M}（北京时间）"
+                             f"不在收盘采样窗口 23:00–次日 {SETTLE_END_HOUR:02d}:00 内，"
+                             "本次未请求 B 站、未写数据。\n")
+        return 0
 
     if args.skip_settled and not args.force:
         settled_at = already_settled(date)
