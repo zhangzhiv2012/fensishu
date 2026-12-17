@@ -1,30 +1,10 @@
 name: 每日粉丝数据采集
 
-# 23:50 北京时间 = 15:50 UTC
-# 注意：GitHub 定时任务高峰期可能延迟 5~30 分钟，脚本已把「零点后 3 小时内」
-#       的运行归到前一天，日期不会错位。若经常跨零点，可把 cron 改成 45 15。
-# 有成员没取到时会每 30 秒重试一次，默认不限轮数（脚本 --max-wait-minutes 0），
-# 下面 job 的 timeout-minutes 是最后一道墙。
+# 自动采集只由 Cloudflare Worker 的 Cron 通过 workflow_dispatch API 触发（见 cloudflare/）。
+# 已彻底移除 GitHub 自家的 schedule：实测会迟到 4~7 小时（本应 23:50 的点 06:46 才跑），
+# 会把早盘值当成收盘值写进历史；也不要加回 push 触发（改代码不等于该采样）。
+# 手动补采：在 Actions 页面 Run workflow，填 date（YYYY-MM-DD）。
 on:
-  schedule:
-    # 采样时刻必须稳定：涨跌 = 两条记录的差，采样点跑偏，差值就不准。
-    # 所以下面的点全部挤在 23:50–00:20（北京时间）这 30 分钟内，谁先跑成算谁的，
-    # 后面的点发现「当天已有收盘数据」会几秒内退出（脚本 --skip-settled）。
-    # 主时间：北京时间 23:50（UTC 15:50）
-    - cron: "50 15 * * *"
-    # GitHub 的 schedule 事件偶尔会被整个丢掉（不报错、不产生运行记录），补 4 次
-    - cron: "55 15 * * *"   # 23:55
-    - cron: "0 16 * * *"    # 00:00
-    - cron: "5 16 * * *"    # 00:05
-    - cron: "20 16 * * *"   # 00:20
-    # 最后的救命点：02:00，只有当天完全没采到收盘值时才动手（不限重试轮数）。
-    # 走到这里说明采样时刻偏了，脚本会把真实采集时间写进 CSV 的「采集时间」列。
-    - cron: "0 18 * * *"
-  # 改了采集脚本 / 本工作流就立刻跑一次验证（数据提交不会触发，无循环风险）
-  push:
-    paths:
-      - "scripts/**"
-      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       date:
@@ -75,28 +55,18 @@ jobs:
           IN_DATE: ${{ github.event.inputs.date }}
           IN_DRY: ${{ github.event.inputs.dry_run }}
           IN_FORCE: ${{ github.event.inputs.force }}
-          SCHEDULE: ${{ github.event.schedule }}
         run: |
-          # 采样时刻要稳：正常点最多重试 15 分钟，超时就交给下一个点，
+          # 采样时刻要稳：单次运行最多重试 15 分钟，超时就交给 Cloudflare 的下一个点，
           # 宁可晚 5 分钟，也不要拖到凌晨把「收盘值」采成半夜值。
-          base="--summary $RUNNER_TEMP/summary.md --retry-wait 30 --skip-settled"
-          if [ "$SCHEDULE" = "0 18 * * *" ]; then
-            # 02:00 救命点：走到这里说明当天还没采到收盘值，不限轮数直到成功
-            args="$base --max-wait-minutes 0"
-          else
-            args="$base --max-wait-minutes 15"
-          fi
+          args="--summary $RUNNER_TEMP/summary.md --retry-wait 30 --skip-settled --max-wait-minutes 15"
           if [ -n "$IN_DATE" ]; then args="$args --date $IN_DATE"; fi
           if [ "$IN_DRY" = "true" ]; then args="$args --dry-run"; fi
           if [ "$IN_FORCE" = "true" ]; then args="$args --force"; fi
-          # push 触发只做验证采样（dry-run），绝不把「推代码那一刻」的数值写进历史，
-          # 否则白天推个提交就会污染当天的收盘值。
-          if [ "${{ github.event_name }}" = "push" ]; then args="$args --dry-run"; fi
           echo "运行参数：$args"
           python scripts/fetch_fans.py $args
 
       - name: 记录本次运行信息
-        if: ${{ github.event_name != 'push' && github.event.inputs.dry_run != 'true' }}
+        if: ${{ github.event.inputs.dry_run != 'true' }}
         run: |
           export ELAPSED=$(( $(date +%s) - START ))
           export RUN_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -107,7 +77,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
 
       - name: 提交数据
-        if: ${{ github.event_name != 'push' && github.event.inputs.dry_run != 'true' }}
+        if: ${{ github.event.inputs.dry_run != 'true' }}
         run: |
           git config user.name  "fans-collector"
           git config user.email "fans-collector@users.noreply.github.com"

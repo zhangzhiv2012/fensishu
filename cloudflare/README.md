@@ -5,7 +5,9 @@ GitHub 的 `schedule` 是**尽力而为**：高峰期会延迟，负载足够高
 这份 Worker 用 Cloudflare 的 Cron 在 23:50 准点调一次 `workflow_dispatch` API，
 把「等 GitHub 想起来」换成「我主动敲它」。
 
-GitHub 自带的定时点**继续保留**，两边互为备份。
+GitHub 自带的 `schedule` 已于 2026-12-17 **全部移除**（实测迟到 4~7 小时，23:50 的点 06:46 才跑，
+会把早盘值写成收盘值），Cloudflare Worker 的 Cron 是唯一的自动触发器。
+脚本同时有收盘窗口守卫（仅 `23:00–次日 05:00` 自动采集），窗口外即使被触发也会直接跳过。
 
 ## 一、生成 GitHub Token（细粒度）
 
