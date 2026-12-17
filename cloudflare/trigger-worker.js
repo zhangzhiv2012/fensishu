@@ -3,9 +3,9 @@
  *
  * 为什么需要它：
  *   GitHub 的 `schedule` 事件是"尽力而为"，高峰期会延迟甚至整个丢弃，
- *   而丢弃不报错、不留运行记录，看起来就像"昨天没运行"。
- *   改为由 Cloudflare 的 Cron 准点调用 workflow_dispatch API —— 这是"请求"，
- *   不是"排队等调度"，可靠性高一个数量级。
+ *   而丢弃不报错、不留运行记录。改为由 Cloudflare 的 Cron 准点调用
+ *   workflow_dispatch API —— 每天只有一条（UTC 15:50 = 北京 23:50），
+ *   采集脚本也只认 23:50–23:59 这一个采样窗口，其他时刻运行会被跳过。
  *
  * 需要的两个环境变量：
  *   GITHUB_TOKEN  必填，细粒度 PAT，仅勾选本仓库 + Repository permissions → Actions: Read and write
@@ -17,9 +17,9 @@ const REPO = "fensishu";
 const WORKFLOW = "fans-daily.yml";
 const REF = "main";
 
-async function dispatch(env, reason, inputs) {
+async function dispatch(env, reason) {
   const url = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`;
-  const payload = inputs ? { ref: REF, inputs } : { ref: REF };
+  const payload = { ref: REF };
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -72,15 +72,6 @@ export default {
       );
       const detail = res.ok ? "" : (await res.text()).slice(0, 300);
       result = { ok: res.ok, status: res.status, reason: "dry-probe", detail, dispatched: false };
-    } else if (url.searchParams.get("mode") === "dry") {
-      // 真调用 dispatch，但让那次运行只打印不写文件（workflow 的 dry_run 输入）
-      // 用来验证「Cloudflare → GitHub 能叫醒工作流」，又不会多出一条盘中值
-      // 注意：GitHub API 的 inputs 值必须是字符串，传布尔会被拒（422）
-      result = {
-        ...(await dispatch(env, "manual-dry", { dry_run: "true" })),
-        dispatched: true,
-        note: "已触发一次 dry_run 运行：会出现在 Actions 里，但不会写入任何数据",
-      };
     } else {
       result = { ...(await dispatch(env, "manual")), dispatched: true };
     }

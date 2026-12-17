@@ -6,21 +6,20 @@
 也没有 OCR 误差。
 
 设计要点：
+  * 每天只有一个采样点：北京时间 23:50（窗口 23:50:00–23:59:59）。
+    窗口外的任何运行（提前、迟到到零点之后）一律跳过：不请求 B 站、不写数据。
+    采集到 23:59 还没完成也不写——宁缺勿假，没采到就是那天缺记录。
+  * 唯一触发：Cloudflare Cron（UTC 15:50）调 workflow_dispatch；不用 GitHub 自带 schedule。
   * 纯标准库（urllib），GitHub Actions 的 ubuntu-latest 上不需要 pip install。
   * 主数据源 api.bilibili.com/x/relation/stat（无需登录），
     失败时退回全站用户搜索接口（搜索结果里的 fans 字段同样是实时粉丝数）。
-  * 任何一位 UP 主取不到 → **每 30 秒整轮重试，默认不限次数直到成功**
-    （`--retry-wait` / `--max-wait-minutes` 可调）；重试只补失败的那几位，
-    并且每次换一套新 cookie 重新预热，412 风控更容易过。
-  * 最终仍有成员失败才整次失败、不写文件，避免残缺数据污染历史。
-  * 数据日期按北京时间（UTC+8）计算：定时任务若被 GitHub 延迟到零点之后，
-    00:00–03:00 的运行仍记作「前一天」，避免日期错位。
+  * 任何一位 UP 主取不到 → 每 30 秒整轮重试（只补失败的几位，换新 cookie 预热），
+    默认最多等到 23:59 前 8 分钟；仍失败则整次失败、不写文件，避免残缺数据污染历史。
 
 用法：
-  python scripts/fetch_fans.py                 # 采集并写入（失败自动重试）
+  python scripts/fetch_fans.py                 # 23:50 窗口内采集并写入
   python scripts/fetch_fans.py --dry-run       # 只打印，不写文件
-  python scripts/fetch_fans.py --date 2026-12-12
-  python scripts/fetch_fans.py --max-wait-minutes 30   # 最多等 30 分钟就放弃
+  python scripts/fetch_fans.py --max-wait-minutes 8
 """
 
 import argparse
@@ -33,14 +32,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 CST = timezone(timedelta(hours=8))
-# 收盘采样窗口（北京时间）：当天 23:00 → 次日 05:00。
-# 只有窗口内采到的值才算「收盘值」；窗口外（白天）的迟到定时任务一律不写数据。
-# 实测 GitHub 自家 schedule 会迟到 6~7 小时（23:50 的点 06:46 才跑），
-# 放进来就会把早盘值写进当天历史，并反复覆盖。
-SETTLE_END_HOUR = 5
+# 每天唯一的采样点：北京时间 23:50。采样窗口 = 23:50:00–23:59:59。
+# 其他任何时刻（提前、迟到到零点之后）都不是 23:50 样本，一律不写数据。
+SAMPLE_HOUR = 23
+SAMPLE_MINUTE = 50
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
 CSV_PATH = os.path.join(DATA_DIR, "fans_history.csv")
@@ -172,19 +170,14 @@ def collect(opener, retries: int, names=None):
     return values, errors
 
 
-def in_settle_window(now) -> bool:
-    """是否在收盘采样窗口内：当天 23:00 → 次日 05:00（北京时间）。"""
-    return now.hour >= 23 or now.hour < SETTLE_END_HOUR
+def in_sample_window(now) -> bool:
+    """是否在每天唯一采样点 23:50 的窗口内（北京时间 23:50:00–23:59:59）。"""
+    return now.hour == SAMPLE_HOUR and now.minute >= SAMPLE_MINUTE
 
 
-def resolve_date(override: str, now=None):
-    """数据日期：--date 优先；否则按北京时间，次日 05:00 前采到的归到前一天。"""
-    if override:
-        return datetime.strptime(override, "%Y-%m-%d").date()
+def sample_date(now=None):
+    """数据日期 = 运行当天。只有 23:50 窗口内的运行才会写数据，不存在跨零点归属。"""
     now = now or datetime.now(CST)
-    if now.hour < SETTLE_END_HOUR:
-        print(f"[日期] 运行时间 {now:%H:%M}（北京时间）在零点后，记作前一天的数据", flush=True)
-        return (now - timedelta(days=1)).date()
     return now.date()
 
 
@@ -322,81 +315,41 @@ def write_summary(path: str, date_str: str, row: dict) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def already_settled(target_date) -> str | None:
-    """该日期是否已有「收盘后」的采集记录；有则返回采集时间，否则 None。
-
-    GitHub 偶尔会把 schedule 事件整个丢掉（不是失败，是没有运行），所以除了
-    主定时点，还在 00:20 / 01:20（北京时间）各补一次。补的那两次靠这里判断：
-    当天若已在 [23:00, 次日 05:00) 之间采过，说明收盘值已拿到，直接退出，
-    不会用凌晨的数据把收盘值覆盖掉。
-    """
-    try:
-        with open(LATEST_JSON, encoding="utf-8") as handle:
-            payload = json.load(handle)
-        if payload.get("data_date") != target_date.isoformat():
-            return None
-        at = datetime.fromisoformat(str(payload.get("updated_at") or ""))
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=CST)
-        at = at.astimezone(CST)
-        window_start = datetime.combine(target_date, dtime(23, 0), tzinfo=CST)
-        window_end = datetime.combine(target_date + timedelta(days=1), dtime(SETTLE_END_HOUR, 0), tzinfo=CST)
-        if window_start <= at < window_end:
-            return at.isoformat(timespec="minutes")
-        return None
-    except (OSError, ValueError, TypeError):
-        return None
-
-
 def main() -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:  # noqa: BLE001
         pass
 
-    parser = argparse.ArgumentParser(description="采集 5 位 UP 主的 B 站粉丝数")
-    parser.add_argument("--date", default=None, help="数据日期 YYYY-MM-DD（默认按北京时间自动判断）")
+    parser = argparse.ArgumentParser(description="每天 23:50 采集 5 位 UP 主的 B 站粉丝数")
     parser.add_argument("--csv", default=CSV_PATH, help="历史 CSV 路径")
     parser.add_argument("--dry-run", action="store_true", help="只打印结果，不写任何文件")
     parser.add_argument("--retries", type=int, default=3, help="单个接口重试次数（默认 3）")
     parser.add_argument("--retry-wait", type=int, default=30,
                         help="有成员没取到时，等多少秒再整轮重试（默认 30）")
-    parser.add_argument("--max-wait-minutes", type=int, default=0,
-                        help="最多重试多少分钟；0 = 不限，直到成功（默认 0，只受 job 超时限制）")
+    parser.add_argument("--max-wait-minutes", type=int, default=8,
+                        help="最多重试多少分钟（默认 8，必须在 23:59 前完成）")
     parser.add_argument("--summary", default=None, help="额外把结果写成 Markdown（GitHub Actions 摘要用）")
-    parser.add_argument("--skip-settled", action="store_true",
-                        help="若该日期已有收盘后的记录（23:00 之后采的）就直接跳过，不做无谓请求")
-    parser.add_argument("--force", action="store_true", help="配合 --skip-settled，忽略跳过判断强制采集")
     args = parser.parse_args()
 
-    date = resolve_date(args.date)
-    date_str = date.isoformat()
-    print(f"[开始] 数据日期 {date_str}，目标 {len(MEMBERS)} 位 UP 主", flush=True)
-
     now = datetime.now(CST)
-    if not args.date and not args.force and not in_settle_window(now):
+    if not in_sample_window(now):
         print(
-            f"[跳过] 当前 {now:%m-%d %H:%M}（北京时间）不在收盘采样窗口 "
-            f"23:00–次日 {SETTLE_END_HOUR:02d}:00 内，本次不采集、不写任何数据。"
-            "（GitHub schedule 迟到时不会再把盘中值记成收盘值；确需手动采集请显式加 --date YYYY-MM-DD）",
+            f"[跳过] 当前 {now:%m-%d %H:%M}（北京时间）不在唯一采样点 23:50 的窗口"
+            "（23:50–23:59）内，本次不采集、不写任何数据。",
             flush=True,
         )
         if args.summary:
             with open(args.summary, "w", encoding="utf-8") as handle:
-                handle.write(f"### 跳过采集（窗口外）\n\n运行时间 {now:%m-%d %H:%M}（北京时间）"
-                             f"不在收盘采样窗口 23:00–次日 {SETTLE_END_HOUR:02d}:00 内，"
-                             "本次未请求 B 站、未写数据。\n")
+                handle.write(
+                    f"### 跳过采集（非 23:50 采样点）\n\n运行时间 {now:%m-%d %H:%M}（北京时间）"
+                    "不在唯一采样点 23:50 的窗口（23:50–23:59）内，本次未请求 B 站、未写数据。\n"
+                )
         return 0
 
-    if args.skip_settled and not args.force:
-        settled_at = already_settled(date)
-        if settled_at:
-            print(f"[跳过] {date_str} 已有收盘采集记录（{settled_at}），本次不重复采集", flush=True)
-            if args.summary:
-                with open(args.summary, "w", encoding="utf-8") as handle:
-                    handle.write(f"### 跳过采集\n\n{date_str} 已有收盘数据（{settled_at}），"
-                                 f"本次为兜底触发，未重复请求 B 站。\n")
-            return 0
+    date_str = now.date().isoformat()
+    print(f"[开始] 数据日期 {date_str}，采样点 23:50（开始时刻 {now:%H:%M:%S}），"
+          f"目标 {len(MEMBERS)} 位 UP 主", flush=True)
 
     rows, fieldnames = load_rows(args.csv)
     prev = previous_fans(rows, date_str)
@@ -410,19 +363,17 @@ def main() -> int:
     warm_up(opener, jar)
     values, errors = collect(opener, args.retries)
 
-    # ── 有成员失败就整轮重试，默认不限轮数，直到全部取到 ──
+    # ── 有成员失败就整轮重试，但必须在 23:59 前结束 ──
     rounds = 0
     while errors:
-        if args.max_wait_minutes:
-            left = args.max_wait_minutes * 60 - (time.monotonic() - started)
-            if left <= 0:
-                print(f"[重试] 已等满 {args.max_wait_minutes} 分钟，放弃本次采集", flush=True)
-                break
+        left = args.max_wait_minutes * 60 - (time.monotonic() - started)
+        if left <= 0:
+            print(f"[重试] 已等满 {args.max_wait_minutes} 分钟，放弃本次采集", flush=True)
+            break
         rounds += 1
-        left_text = ("不限" if not args.max_wait_minutes
-                     else f"剩余 {int(left // 60)} 分 {int(left % 60)} 秒")
         print(f"\n[重试] 第 {rounds} 轮：{'、'.join(errors)} 未取到，"
-              f"{args.retry_wait} 秒后重试（{left_text}）…", flush=True)
+              f"{args.retry_wait} 秒后重试（剩余 {int(left // 60)} 分 {int(left % 60)} 秒）…",
+              flush=True)
         time.sleep(args.retry_wait)
         # 换一套新 cookie 再试：412 多半是风控/身份问题，换 buvid 更容易过
         opener, jar = make_session()
@@ -438,14 +389,21 @@ def main() -> int:
         print("\n[失败] 以下 UP 主没有取到数据，本次不写入任何文件：", flush=True)
         for name, reason in errors.items():
             print(f"  - {name}：{reason}", flush=True)
-        print(f"[建议] 已连续重试 {rounds} 轮、用时 {elapsed} 秒仍失败（多为 B 站风控 HTTP 412）。"
-              "稍后手动重跑 workflow 即可。", flush=True)
+        print(f"[建议] 已重试 {rounds} 轮、用时 {elapsed} 秒仍失败（多为 B 站风控 HTTP 412）。"
+              "该日期将缺记录，不会拿别的时间点的值补。", flush=True)
+        return 1
+
+    finished = datetime.now(CST)
+    if not in_sample_window(finished):
+        print(f"\n[失败] 采集完成时已是 {finished:%H:%M}，超出 23:50 采样窗口（23:50–23:59），"
+              f"本次不写入；{date_str} 将缺记录。", flush=True)
         return 1
 
     for warning in sanity_warnings(values, prev):
         print(f"[警告] {warning}", flush=True)
 
     row = build_row(rows, fieldnames, date_str, values, prev)
+    row["采集时间"] = finished.isoformat(timespec="seconds")
     print_summary(date_str, row)
 
     if args.dry_run:
@@ -458,7 +416,8 @@ def main() -> int:
     save_rows(args.csv, rows, fieldnames)
     write_latest(date_str, row, prev)
     write_summary(args.summary, date_str, row)
-    print(f"\n[完成] {'覆盖' if replaced else '新增'} {date_str} 记录 → {args.csv}", flush=True)
+    print(f"\n[完成] {'覆盖' if replaced else '新增'} {date_str} 记录"
+          f"（采样时刻 {finished:%H:%M:%S}）→ {args.csv}", flush=True)
     return 0
 
 
