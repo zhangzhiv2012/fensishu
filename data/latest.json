@@ -1,36 +1,36 @@
 {
-  "data_date": "2026-12-18",
-  "updated_at": "2026-12-18T23:50:50+08:00",
+  "data_date": "2026-12-19",
+  "updated_at": "2026-12-19T23:50:48+08:00",
   "members": [
     {
       "name": "贝拉",
       "mid": 672353429,
-      "follower": 744090,
-      "delta": 66
+      "follower": 744110,
+      "delta": 20
     },
     {
       "name": "嘉然",
       "mid": 672328094,
-      "follower": 1876407,
-      "delta": 35
+      "follower": 1876427,
+      "delta": 20
     },
     {
       "name": "乃琳",
       "mid": 672342685,
-      "follower": 1135498,
-      "delta": 3
+      "follower": 1135538,
+      "delta": 40
     },
     {
       "name": "心宜",
       "mid": 3537115310721181,
-      "follower": 157236,
-      "delta": 82
+      "follower": 157267,
+      "delta": 31
     },
     {
       "name": "思诺",
       "mid": 3537115310721781,
-      "follower": 174378,
-      "delta": 48
+      "follower": 175706,
+      "delta": 1328
     }
   ]
 }
